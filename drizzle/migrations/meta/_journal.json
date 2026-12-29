@@ -1,0 +1,13 @@
+{
+  "version": "7",
+  "dialect": "postgresql",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "7",
+      "when": 1798556158144,
+      "tag": "0000_init_fine_art_shippers",
+      "breakpoints": true
+    }
+  ]
+}
