@@ -12,7 +12,9 @@ import {
   type MessageAttachment,
 } from "./attachment-types";
 
-const ATTACHMENTS_ROOT = path.resolve(process.cwd(), ".data", "attachments");
+const ATTACHMENTS_ROOT = process.env["VERCEL"]
+  ? path.resolve("/tmp", "fas-attachments")
+  : path.resolve(process.cwd(), ".data", "attachments");
 const ID_PATTERN = /^[a-zA-Z0-9_-]{32,64}$/;
 
 interface StoredMeta {
