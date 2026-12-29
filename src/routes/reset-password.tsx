@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { supabase } from "@/integrations/supabase/client";
+import { isClientSupabaseConfigured } from "@/lib/mock-data";
 
 export const Route = createFileRoute("/reset-password")({
   head: () => ({
@@ -19,17 +20,23 @@ function ResetPassword() {
   const [ready, setReady] = useState(false);
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
+  const configured = isClientSupabaseConfigured();
 
   useEffect(() => {
+    if (!configured) return;
     if (window.location.hash.includes("type=recovery")) setReady(true);
     const { data } = supabase.auth.onAuthStateChange((event, session) => {
       if (event === "PASSWORD_RECOVERY" || session) setReady(true);
     });
     return () => data.subscription.unsubscribe();
-  }, []);
+  }, [configured]);
 
   const onSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (!configured) {
+      toast.error("Password reset is unavailable until authentication is configured.");
+      return;
+    }
     setBusy(true);
     const { error } = await supabase.auth.updateUser({ password });
     setBusy(false);

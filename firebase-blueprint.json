@@ -1,0 +1,171 @@
+{
+  "entities": {
+    "AdminConfig": {
+      "title": "AdminConfig",
+      "description": "Singleton lock document recording the UID of the first verified account to claim the team dashboard.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the dashboard owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "claimedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the dashboard owner claimed access."
+        }
+      },
+      "required": ["ownerUid", "claimedAt"]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Authoritative role record for the dashboard administrator.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified email address matching the Firebase Auth token.",
+          "minLength": 3,
+          "maxLength": 200
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin"],
+          "description": "Role granted to the user."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the admin record was created."
+        }
+      },
+      "required": ["email", "role", "createdAt"]
+    },
+    "Conversation": {
+      "title": "Conversation",
+      "description": "Non-PII metadata for a customer support conversation.",
+      "type": "object",
+      "properties": {
+        "visitorName": {
+          "type": "string",
+          "description": "Visitor display name.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "hasEmail": {
+          "type": "boolean",
+          "description": "Whether a private contact email document exists for this conversation."
+        },
+        "adminUnread": {
+          "type": "boolean",
+          "description": "True when the latest message came from the visitor and awaits review."
+        },
+        "lastMessagePreview": {
+          "type": "string",
+          "description": "Short truncated preview of the most recent message.",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the conversation started."
+        },
+        "lastMessageAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest message."
+        }
+      },
+      "required": [
+        "visitorName",
+        "hasEmail",
+        "adminUnread",
+        "lastMessagePreview",
+        "createdAt",
+        "lastMessageAt"
+      ]
+    },
+    "ConversationContact": {
+      "title": "ConversationContact",
+      "description": "Isolated PII document holding the visitor's optional email address.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Visitor email address, readable only by the dashboard owner.",
+          "minLength": 3,
+          "maxLength": 200
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the contact document was created."
+        }
+      },
+      "required": ["email", "createdAt"]
+    },
+    "Message": {
+      "title": "Message",
+      "description": "Single message inside a customer support conversation.",
+      "type": "object",
+      "properties": {
+        "sender": {
+          "type": "string",
+          "enum": ["visitor", "admin"],
+          "description": "Whether the message was sent by the visitor or the team."
+        },
+        "body": {
+          "type": "string",
+          "description": "Message text content (may be empty when attachments are present).",
+          "minLength": 0,
+          "maxLength": 2000
+        },
+        "attachments": {
+          "type": "array",
+          "description": "Up to 5 file, image, or video attachments linked to /api/attachments/{conversationId}/{attachmentId}."
+        },
+        "adminUid": {
+          "type": "string",
+          "description": "UID of the team member who sent the reply (present only for admin messages).",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the message was created."
+        }
+      },
+      "required": ["sender", "body", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/config/{configId}": {
+      "schema": { "$ref": "#/entities/AdminConfig" },
+      "description": "Singleton lock document at /config/admin recording the first verified owner UID."
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Admin role records keyed by Firebase Auth UID."
+    },
+    "/conversations/{conversationId}": {
+      "schema": { "$ref": "#/entities/Conversation" },
+      "description": "Customer support conversation headers keyed by unguessable UUIDv4."
+    },
+    "/conversations/{conversationId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/ConversationContact" },
+      "description": "Isolated PII contact document at docId='contact', readable only by admin."
+    },
+    "/conversations/{conversationId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/Message" },
+      "description": "Chronological messages belonging to a customer support conversation."
+    }
+  }
+}

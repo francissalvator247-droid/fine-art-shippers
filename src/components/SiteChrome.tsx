@@ -2,6 +2,7 @@ import { Link } from "@tanstack/react-router";
 import { LayoutDashboard, Mail, MapPin, Menu, X } from "lucide-react";
 import { useState } from "react";
 import { Logo } from "@/components/Logo";
+import { ThemeToggle } from "@/components/ThemeToggle";
 import { NAV, SUPPORT_EMAIL } from "@/lib/site";
 
 export function SiteHeader() {
@@ -23,6 +24,7 @@ export function SiteHeader() {
               {item.label}
             </Link>
           ))}
+          <ThemeToggle />
           <Link
             to="/contact"
             className="rounded-md bg-brass px-4 py-2 text-sm font-semibold text-brass-foreground transition-colors hover:bg-brass/90"
@@ -30,15 +32,18 @@ export function SiteHeader() {
             Get a quote
           </Link>
         </nav>
-        <button
-          type="button"
-          className="inline-flex size-10 items-center justify-center rounded-md md:hidden"
-          aria-label={open ? "Close menu" : "Open menu"}
-          aria-expanded={open}
-          onClick={() => setOpen((v) => !v)}
-        >
-          {open ? <X className="size-5" /> : <Menu className="size-5" />}
-        </button>
+        <div className="flex items-center gap-2 md:hidden">
+          <ThemeToggle />
+          <button
+            type="button"
+            className="inline-flex size-10 items-center justify-center rounded-md"
+            aria-label={open ? "Close menu" : "Open menu"}
+            aria-expanded={open}
+            onClick={() => setOpen((v) => !v)}
+          >
+            {open ? <X className="size-5" /> : <Menu className="size-5" />}
+          </button>
+        </div>
       </div>
       {open && (
         <nav className="border-t border-ink-foreground/10 px-4 pb-4 md:hidden">

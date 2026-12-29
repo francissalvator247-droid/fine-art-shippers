@@ -1,7 +1,7 @@
 import { createStart, createCsrfMiddleware, createMiddleware } from "@tanstack/react-start";
 
 import { renderErrorPage } from "./lib/error-page";
-import { attachSupabaseAuth } from "@/integrations/supabase/auth-attacher";
+import { isClientSupabaseConfigured } from "./lib/mock-data";
 
 const errorMiddleware = createMiddleware().server(async ({ next }) => {
   try {
@@ -25,13 +25,33 @@ const csrfMiddleware = createCsrfMiddleware({
   filter: (ctx) => ctx.handlerType === "serverFn",
 });
 
+// Guard attachSupabaseAuth so client-side serverFn calls do not throw when
+// Supabase env vars are not configured in this environment.
+const safeAttachSupabaseAuth = createMiddleware({ type: "function" }).client(async ({ next }) => {
+  if (!isClientSupabaseConfigured()) {
+    return next({ headers: {} });
+  }
+  const { supabase } = await import("@/integrations/supabase/client");
+  const { data } = await supabase.auth.getSession();
+  const token = data.session?.access_token;
+  return next({
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+});
+
+const attachmentsMiddleware = createMiddleware().server(async ({ request, next }) => {
+  const url = new URL(request.url);
+  if (url.pathname.startsWith("/api/attachments")) {
+    const { handleAttachmentsRequest } = await import("./lib/attachments.server");
+    const response = await handleAttachmentsRequest(request);
+    if (response) return response;
+  }
+  return next();
+});
+
 // requestMiddleware runs on every request; functionMiddleware only on server functions, where
 // client sendContext is unvalidated input. Append to these arrays, never replace them.
-// Enabling Lovable Cloud adds functionMiddleware: [attachSupabaseAuth], the bearer token that
-// requireSupabaseAuth server functions need. Add it by hand only if Lovable Cloud or a
-// user-managed Supabase project is connected, no middleware here sets Authorization, and the
-// project did not intentionally replace it.
 export const startInstance = createStart(() => ({
-  functionMiddleware: [attachSupabaseAuth],
-  requestMiddleware: [errorMiddleware, csrfMiddleware],
+  functionMiddleware: [safeAttachSupabaseAuth],
+  requestMiddleware: [errorMiddleware, attachmentsMiddleware, csrfMiddleware],
 }));

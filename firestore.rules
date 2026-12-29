@@ -1,0 +1,262 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: deny everything by default.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    // Conversation IDs are UUIDv4 (36 chars) so visitors cannot guess or enumerate threads.
+    function isValidConversationId(id) {
+      return id is string && id.size() >= 32 && id.size() <= 64 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidEmail(email) {
+      return email is string &&
+        email.size() >= 3 &&
+        email.size() <= 200 &&
+        email.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$');
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+
+    // --- Validation Blueprints (synchronized with firebase-blueprint.json) ---
+    function isValidAdminConfig(data) {
+      return data.keys().hasAll(['ownerUid', 'claimedAt']) &&
+        data.keys().hasOnly(['ownerUid', 'claimedAt']) &&
+        data.ownerUid is string &&
+        data.ownerUid.size() >= 1 &&
+        data.ownerUid.size() <= 128 &&
+        data.ownerUid.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.claimedAt is timestamp;
+    }
+
+    function isValidAdminDoc(data) {
+      return data.keys().hasAll(['email', 'role', 'createdAt']) &&
+        data.keys().hasOnly(['email', 'role', 'createdAt']) &&
+        isValidEmail(data.email) &&
+        data.role is string &&
+        data.role == 'admin' &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidConversation(data) {
+      return data.keys().hasAll([
+          'visitorName',
+          'hasEmail',
+          'adminUnread',
+          'lastMessagePreview',
+          'createdAt',
+          'lastMessageAt'
+        ]) &&
+        data.keys().hasOnly([
+          'visitorName',
+          'hasEmail',
+          'adminUnread',
+          'lastMessagePreview',
+          'createdAt',
+          'lastMessageAt'
+        ]) &&
+        data.visitorName is string &&
+        data.visitorName.size() >= 1 &&
+        data.visitorName.size() <= 80 &&
+        data.hasEmail is bool &&
+        data.adminUnread is bool &&
+        data.lastMessagePreview is string &&
+        data.lastMessagePreview.size() >= 1 &&
+        data.lastMessagePreview.size() <= 140 &&
+        data.createdAt is timestamp &&
+        data.lastMessageAt is timestamp;
+    }
+
+    function isValidContact(data) {
+      return data.keys().hasAll(['email', 'createdAt']) &&
+        data.keys().hasOnly(['email', 'createdAt']) &&
+        isValidEmail(data.email) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidAttachment(att) {
+      return att is map &&
+        att.keys().hasAll(['id', 'name', 'mimeType', 'size', 'kind', 'url']) &&
+        att.keys().hasOnly(['id', 'name', 'mimeType', 'size', 'kind', 'url']) &&
+        isValidId(att.id) &&
+        att.name is string &&
+        att.name.size() >= 1 &&
+        att.name.size() <= 120 &&
+        att.mimeType is string &&
+        att.mimeType.size() >= 3 &&
+        att.mimeType.size() <= 100 &&
+        att.size is int &&
+        att.size >= 1 &&
+        att.size <= 26214400 &&
+        att.kind is string &&
+        att.kind in ['image', 'video', 'audio', 'file'] &&
+        att.url is string &&
+        att.url.size() >= 1 &&
+        att.url.size() <= 300 &&
+        att.url.matches('^/api/attachments/[a-zA-Z0-9_\\-]+/[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidMessage(data) {
+      return data.keys().hasAll(['sender', 'body', 'createdAt']) &&
+        data.keys().hasOnly(['sender', 'body', 'createdAt', 'adminUid', 'attachments']) &&
+        data.sender is string &&
+        data.sender in ['visitor', 'admin'] &&
+        data.body is string &&
+        data.body.size() <= 2000 &&
+        (
+          !('attachments' in data) ||
+          (
+            data.attachments is list &&
+            data.attachments.size() >= 1 &&
+            data.attachments.size() <= 5 &&
+            isValidAttachment(data.attachments[0])
+          )
+        ) &&
+        (
+          data.body.size() >= 1 ||
+          ('attachments' in data && data.attachments is list && data.attachments.size() >= 1)
+        ) &&
+        data.createdAt is timestamp &&
+        (
+          (data.sender == 'visitor' && !('adminUid' in data)) ||
+          (
+            data.sender == 'admin' &&
+            'adminUid' in data &&
+            data.adminUid is string &&
+            data.adminUid.size() >= 1 &&
+            data.adminUid.size() <= 128 &&
+            data.adminUid.matches('^[a-zA-Z0-9_\\-]+$')
+          )
+        );
+    }
+
+    // --- Singleton First-Login Admin Lock ---
+    match /config/{configId} {
+      allow get: if isVerifiedUser() && configId == 'admin';
+      allow list: if false;
+      allow create: if isVerifiedUser() &&
+        configId == 'admin' &&
+        isValidId(configId) &&
+        isValidAdminConfig(incoming()) &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().claimedAt == request.time &&
+        !exists(/databases/$(database)/documents/config/admin) &&
+        existsAfter(/databases/$(database)/documents/admins/$(request.auth.uid));
+      allow update, delete: if false;
+    }
+
+    // --- Admin Role Records ---
+    match /admins/{adminId} {
+      allow get: if isVerifiedUser() && isValidId(adminId) && (adminId == request.auth.uid || isAdmin());
+      allow list: if false;
+      allow create: if isVerifiedUser() &&
+        isValidId(adminId) &&
+        adminId == request.auth.uid &&
+        isValidAdminDoc(incoming()) &&
+        incoming().email == request.auth.token.email &&
+        incoming().role == 'admin' &&
+        incoming().createdAt == request.time &&
+        !exists(/databases/$(database)/documents/config/admin) &&
+        getAfter(/databases/$(database)/documents/config/admin).data.ownerUid == request.auth.uid;
+      allow update, delete: if false;
+    }
+
+    // --- Support Conversations (non-PII headers) ---
+    match /conversations/{conversationId} {
+      allow get: if isValidConversationId(conversationId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidConversationId(conversationId) &&
+        isValidConversation(incoming()) &&
+        incoming().adminUnread == true &&
+        incoming().createdAt == request.time &&
+        incoming().lastMessageAt == request.time;
+      allow update: if isValidConversationId(conversationId) &&
+        isValidConversation(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().visitorName == existing().visitorName &&
+        incoming().hasEmail == existing().hasEmail &&
+        (
+          // Tier 1 (Admin): mark thread read/unread without altering timestamps
+          (isAdmin() &&
+            incoming().lastMessageAt == existing().lastMessageAt &&
+            incoming().lastMessagePreview == existing().lastMessagePreview &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['adminUnread'])) ||
+          // Tier 1 (Admin): send reply and bump preview + timestamp
+          (isAdmin() &&
+            incoming().lastMessageAt == request.time &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['adminUnread', 'lastMessageAt', 'lastMessagePreview'])) ||
+          // Tier 2 (Visitor): send follow-up message (must keep adminUnread = true)
+          (incoming().adminUnread == true &&
+            incoming().lastMessageAt == request.time &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['adminUnread', 'lastMessageAt', 'lastMessagePreview']))
+        );
+      allow delete: if isValidConversationId(conversationId) && isAdmin();
+
+      // --- Isolated PII Contact Subcollection ---
+      match /private/{docId} {
+        allow get: if isValidConversationId(conversationId) && docId == 'contact' && isAdmin();
+        allow list: if false;
+        allow create: if isValidConversationId(conversationId) &&
+          docId == 'contact' &&
+          isValidContact(incoming()) &&
+          incoming().createdAt == request.time &&
+          !exists(/databases/$(database)/documents/conversations/$(conversationId)) &&
+          existsAfter(/databases/$(database)/documents/conversations/$(conversationId));
+        allow update: if false;
+        allow delete: if isValidConversationId(conversationId) && docId == 'contact' && isAdmin();
+      }
+
+      // --- Messages Subcollection ---
+      match /messages/{messageId} {
+        allow get: if false;
+        allow list: if isAdmin() || isValidConversationId(conversationId);
+        allow create: if isValidConversationId(conversationId) &&
+          isValidId(messageId) &&
+          isValidMessage(incoming()) &&
+          incoming().createdAt == request.time &&
+          (
+            exists(/databases/$(database)/documents/conversations/$(conversationId)) ||
+            existsAfter(/databases/$(database)/documents/conversations/$(conversationId))
+          ) &&
+          (
+            (incoming().sender == 'visitor' &&
+              getAfter(/databases/$(database)/documents/conversations/$(conversationId)).data.adminUnread == true &&
+              getAfter(/databases/$(database)/documents/conversations/$(conversationId)).data.lastMessageAt == request.time) ||
+            (isAdmin() &&
+              incoming().sender == 'admin' &&
+              incoming().adminUid == request.auth.uid &&
+              getAfter(/databases/$(database)/documents/conversations/$(conversationId)).data.adminUnread == false &&
+              getAfter(/databases/$(database)/documents/conversations/$(conversationId)).data.lastMessageAt == request.time)
+          );
+        allow update: if false;
+        allow delete: if isValidConversationId(conversationId) && isValidId(messageId) && isAdmin();
+      }
+    }
+  }
+}

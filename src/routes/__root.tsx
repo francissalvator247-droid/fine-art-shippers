@@ -16,6 +16,7 @@ import { reportLovableError } from "../lib/lovable-error-reporting";
 import { SiteHeader, SiteFooter } from "@/components/SiteChrome";
 import { ChatWidget } from "@/components/ChatWidget";
 import { Toaster } from "@/components/ui/sonner";
+import { testConnection } from "@/lib/firebase";
 
 function NotFoundComponent() {
   return (
@@ -122,9 +123,14 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
 
 function RootShell({ children }: { children: ReactNode }) {
   return (
-    <html lang="en">
+    <html lang="en" suppressHydrationWarning>
       <head>
         <HeadContent />
+        <script
+          dangerouslySetInnerHTML={{
+            __html: `(function(){try{if(localStorage.getItem("fas_theme")==="dark"){document.documentElement.classList.add("dark");}}catch(e){}})();`,
+          }}
+        />
       </head>
       <body>
         {children}
@@ -139,6 +145,10 @@ function RootComponent() {
   const pathname = useLocation({ select: (l) => l.pathname });
   // The team area and password reset render without the public header, footer and chat.
   const bare = pathname.startsWith("/admin") || pathname.startsWith("/reset-password");
+
+  useEffect(() => {
+    void testConnection();
+  }, []);
 
   return (
     <QueryClientProvider client={queryClient}>
