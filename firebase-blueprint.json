@@ -79,6 +79,20 @@
           "type": "string",
           "format": "date-time",
           "description": "Server timestamp of the latest message."
+        },
+        "visitorOnline": {
+          "type": "boolean",
+          "description": "Whether the visitor currently has the site open."
+        },
+        "visitorLastSeenAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the visitor's last presence heartbeat."
+        },
+        "visitorLastReadAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the visitor last viewed the open chatbox."
         }
       },
       "required": [
@@ -141,6 +155,11 @@
           "type": "string",
           "format": "date-time",
           "description": "Server timestamp when the message was created."
+        },
+        "editedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the message was last edited."
         }
       },
       "required": ["sender", "body", "createdAt"]

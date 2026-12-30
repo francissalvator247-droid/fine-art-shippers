@@ -7,6 +7,7 @@ import {
   limit,
   query,
   serverTimestamp,
+  updateDoc,
   writeBatch,
   type Timestamp,
 } from "firebase/firestore";
@@ -26,6 +27,7 @@ export const MAX_EMAIL_LENGTH = 200;
 export const MAX_MESSAGE_LENGTH = 2000;
 export const MAX_PREVIEW_LENGTH = 140;
 export const CONVERSATION_ID_PATTERN = /^[a-zA-Z0-9_-]{32,64}$/;
+export const VISITOR_ONLINE_WINDOW_MS = 75_000;
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export interface SupportConversation {
@@ -36,6 +38,21 @@ export interface SupportConversation {
   lastMessagePreview: string;
   createdAt: Timestamp | null;
   lastMessageAt: Timestamp | null;
+  visitorOnline?: boolean;
+  visitorLastSeenAt?: Timestamp | null;
+  visitorLastReadAt?: Timestamp | null;
+}
+
+export function isVisitorCurrentlyOnline(
+  conversation: Pick<SupportConversation, "visitorOnline" | "visitorLastSeenAt">,
+  nowMs: number = Date.now(),
+): boolean {
+  if (!conversation.visitorOnline || !conversation.visitorLastSeenAt) return false;
+  try {
+    return nowMs - conversation.visitorLastSeenAt.toMillis() < VISITOR_ONLINE_WINDOW_MS;
+  } catch {
+    return false;
+  }
 }
 
 export interface SupportMessage {
@@ -45,6 +62,7 @@ export interface SupportMessage {
   attachments?: MessageAttachment[];
   adminUid?: string;
   createdAt: Timestamp | null;
+  editedAt?: Timestamp | null;
 }
 
 export type OwnerClaimStatus =
@@ -152,6 +170,8 @@ export async function startConversation(input: {
     lastMessagePreview: makePreview(body, attachments),
     createdAt: serverTimestamp(),
     lastMessageAt: serverTimestamp(),
+    visitorOnline: true,
+    visitorLastSeenAt: serverTimestamp(),
   });
 
   if (email !== null) {
@@ -212,6 +232,8 @@ export async function sendVisitorMessage(
     adminUnread: true,
     lastMessagePreview: makePreview(body, attachments),
     lastMessageAt: serverTimestamp(),
+    visitorOnline: true,
+    visitorLastSeenAt: serverTimestamp(),
   });
 
   try {
@@ -264,6 +286,41 @@ export async function sendAdminReply(
   }
 }
 
+export async function editChatMessage(input: {
+  conversationId: string;
+  messageId: string;
+  rawBody: string;
+  attachments?: MessageAttachment[];
+  updatePreview?: boolean;
+}): Promise<void> {
+  if (!isValidConversationId(input.conversationId)) {
+    throw new Error("Invalid conversation.");
+  }
+  const body = input.rawBody.trim().slice(0, MAX_MESSAGE_LENGTH);
+  const hasAttachments = (input.attachments?.length ?? 0) > 0;
+  if (!body && !hasAttachments) {
+    throw new Error("Message cannot be empty.");
+  }
+
+  const path = `conversations/${input.conversationId}/messages/${input.messageId}`;
+  const batch = writeBatch(db);
+  batch.update(doc(db, "conversations", input.conversationId, "messages", input.messageId), {
+    body,
+    editedAt: serverTimestamp(),
+  });
+  if (input.updatePreview) {
+    batch.update(doc(db, "conversations", input.conversationId), {
+      lastMessagePreview: makePreview(body, input.attachments),
+    });
+  }
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
 export async function markConversationRead(conversationId: string): Promise<void> {
   const path = `conversations/${conversationId}`;
   const batch = writeBatch(db);
@@ -274,6 +331,36 @@ export async function markConversationRead(conversationId: string): Promise<void
     await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateVisitorPresence(
+  conversationId: string,
+  online: boolean,
+): Promise<void> {
+  if (!isValidConversationId(conversationId)) return;
+  try {
+    await updateDoc(doc(db, "conversations", conversationId), {
+      visitorOnline: online,
+      visitorLastSeenAt: serverTimestamp(),
+    });
+  } catch (error) {
+    if (online) {
+      console.warn(`Could not update visitor presence for conversations/${conversationId}:`, error);
+    }
+  }
+}
+
+export async function markVisitorRead(conversationId: string): Promise<void> {
+  if (!isValidConversationId(conversationId)) return;
+  try {
+    await updateDoc(doc(db, "conversations", conversationId), {
+      visitorOnline: true,
+      visitorLastSeenAt: serverTimestamp(),
+      visitorLastReadAt: serverTimestamp(),
+    });
+  } catch (error) {
+    console.warn(`Could not update read receipt for conversations/${conversationId}:`, error);
   }
 }
 

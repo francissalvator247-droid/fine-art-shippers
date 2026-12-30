@@ -79,7 +79,10 @@ service cloud.firestore {
           'adminUnread',
           'lastMessagePreview',
           'createdAt',
-          'lastMessageAt'
+          'lastMessageAt',
+          'visitorOnline',
+          'visitorLastSeenAt',
+          'visitorLastReadAt'
         ]) &&
         data.visitorName is string &&
         data.visitorName.size() >= 1 &&
@@ -90,7 +93,10 @@ service cloud.firestore {
         data.lastMessagePreview.size() >= 1 &&
         data.lastMessagePreview.size() <= 140 &&
         data.createdAt is timestamp &&
-        data.lastMessageAt is timestamp;
+        data.lastMessageAt is timestamp &&
+        (!('visitorOnline' in data) || data.visitorOnline is bool) &&
+        (!('visitorLastSeenAt' in data) || data.visitorLastSeenAt is timestamp) &&
+        (!('visitorLastReadAt' in data) || data.visitorLastReadAt is timestamp);
     }
 
     function isValidContact(data) {
@@ -124,7 +130,7 @@ service cloud.firestore {
 
     function isValidMessage(data) {
       return data.keys().hasAll(['sender', 'body', 'createdAt']) &&
-        data.keys().hasOnly(['sender', 'body', 'createdAt', 'adminUid', 'attachments']) &&
+        data.keys().hasOnly(['sender', 'body', 'createdAt', 'adminUid', 'attachments', 'editedAt']) &&
         data.sender is string &&
         data.sender in ['visitor', 'admin'] &&
         data.body is string &&
@@ -153,7 +159,8 @@ service cloud.firestore {
             data.adminUid.size() <= 128 &&
             data.adminUid.matches('^[a-zA-Z0-9_\\-]+$')
           )
-        );
+        ) &&
+        (!('editedAt' in data) || data.editedAt is timestamp);
     }
 
     // --- Singleton First-Login Admin Lock ---
@@ -195,7 +202,9 @@ service cloud.firestore {
         isValidConversation(incoming()) &&
         incoming().adminUnread == true &&
         incoming().createdAt == request.time &&
-        incoming().lastMessageAt == request.time;
+        incoming().lastMessageAt == request.time &&
+        (!('visitorLastSeenAt' in incoming()) || incoming().visitorLastSeenAt == request.time) &&
+        (!('visitorLastReadAt' in incoming()) || incoming().visitorLastReadAt == request.time);
       allow update: if isValidConversationId(conversationId) &&
         isValidConversation(incoming()) &&
         incoming().createdAt == existing().createdAt &&
@@ -214,7 +223,30 @@ service cloud.firestore {
           // Tier 2 (Visitor): send follow-up message (must keep adminUnread = true)
           (incoming().adminUnread == true &&
             incoming().lastMessageAt == request.time &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['adminUnread', 'lastMessageAt', 'lastMessagePreview']))
+            (!('visitorLastSeenAt' in incoming()) || incoming().visitorLastSeenAt == request.time) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['adminUnread', 'lastMessageAt', 'lastMessagePreview', 'visitorOnline', 'visitorLastSeenAt'])) ||
+          // Tier 2 (Visitor): presence heartbeat (online/offline without changing messages)
+          (incoming().adminUnread == existing().adminUnread &&
+            incoming().lastMessageAt == existing().lastMessageAt &&
+            incoming().lastMessagePreview == existing().lastMessagePreview &&
+            'visitorOnline' in incoming() &&
+            'visitorLastSeenAt' in incoming() &&
+            incoming().visitorLastSeenAt == request.time &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['visitorOnline', 'visitorLastSeenAt'])) ||
+          // Tier 2 (Visitor): mark admin replies as viewed in open chatbox
+          (incoming().adminUnread == existing().adminUnread &&
+            incoming().lastMessageAt == existing().lastMessageAt &&
+            incoming().lastMessagePreview == existing().lastMessagePreview &&
+            incoming().visitorOnline == true &&
+            'visitorLastSeenAt' in incoming() &&
+            'visitorLastReadAt' in incoming() &&
+            incoming().visitorLastSeenAt == request.time &&
+            incoming().visitorLastReadAt == request.time &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['visitorOnline', 'visitorLastSeenAt', 'visitorLastReadAt'])) ||
+          // Tier 1 / Tier 2: refresh preview text when editing the latest message
+          (incoming().adminUnread == existing().adminUnread &&
+            incoming().lastMessageAt == existing().lastMessageAt &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['lastMessagePreview']))
         );
       allow delete: if isValidConversationId(conversationId) && isAdmin();
 
@@ -239,6 +271,7 @@ service cloud.firestore {
         allow create: if isValidConversationId(conversationId) &&
           isValidId(messageId) &&
           isValidMessage(incoming()) &&
+          !('editedAt' in incoming()) &&
           incoming().createdAt == request.time &&
           (
             exists(/databases/$(database)/documents/conversations/$(conversationId)) ||
@@ -254,7 +287,26 @@ service cloud.firestore {
               getAfter(/databases/$(database)/documents/conversations/$(conversationId)).data.adminUnread == false &&
               getAfter(/databases/$(database)/documents/conversations/$(conversationId)).data.lastMessageAt == request.time)
           );
-        allow update: if false;
+        allow update: if isValidConversationId(conversationId) &&
+          isValidId(messageId) &&
+          isValidMessage(incoming()) &&
+          incoming().sender == existing().sender &&
+          incoming().createdAt == existing().createdAt &&
+          (
+            (!('adminUid' in existing()) && !('adminUid' in incoming())) ||
+            ('adminUid' in existing() && 'adminUid' in incoming() && incoming().adminUid == existing().adminUid)
+          ) &&
+          (
+            (!('attachments' in existing()) && !('attachments' in incoming())) ||
+            ('attachments' in existing() && 'attachments' in incoming() && incoming().attachments == existing().attachments)
+          ) &&
+          'editedAt' in incoming() &&
+          incoming().editedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['body', 'editedAt']) &&
+          (
+            existing().sender == 'visitor' ||
+            (isAdmin() && existing().sender == 'admin' && existing().adminUid == request.auth.uid)
+          );
         allow delete: if isValidConversationId(conversationId) && isValidId(messageId) && isAdmin();
       }
     }

@@ -12,6 +12,8 @@ import {
   ArrowLeft,
   Bell,
   BellOff,
+  Check,
+  CheckCheck,
   Inbox,
   LogOut,
   Mail,
@@ -31,6 +33,11 @@ import {
 } from "react";
 import { toast } from "sonner";
 import { Logo } from "@/components/Logo";
+import {
+  CopyMessageButton,
+  EditMessageButton,
+  InlineMessageEditor,
+} from "@/components/MessageActions";
 import { MessageAttachments, PendingAttachmentsBar } from "@/components/MessageAttachments";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { VoiceNoteButton } from "@/components/VoiceNoteButton";
@@ -53,7 +60,9 @@ import {
 import {
   claimOrVerifyOwner,
   deleteConversation,
+  editChatMessage,
   fetchConversationEmail,
+  isVisitorCurrentlyOnline,
   markConversationRead,
   MAX_MESSAGE_LENGTH,
   parseAttachments,
@@ -117,6 +126,9 @@ function TeamDashboard() {
   const [deleting, setDeleting] = useState(false);
   const [soundOn, setSoundOn] = useState(true);
   const [tonePulse, setTonePulse] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
+  const [savingEdit, setSavingEdit] = useState(false);
   const endRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const initialInboxLoadRef = useRef(true);
@@ -149,6 +161,13 @@ function TeamDashboard() {
   useEffect(() => {
     selectedIdRef.current = selectedId;
   }, [selectedId]);
+
+  // Local clock tick so stale online indicators transition to offline with zero Firestore reads.
+  useEffect(() => {
+    if (access !== "owner") return;
+    const timer = window.setInterval(() => setNowMs(Date.now()), 15_000);
+    return () => window.clearInterval(timer);
+  }, [access]);
 
   // Auth listener + automatic first-login owner claim
   useEffect(() => {
@@ -203,6 +222,9 @@ function TeamDashboard() {
             lastMessagePreview?: unknown;
             createdAt?: Timestamp | null;
             lastMessageAt?: Timestamp | null;
+            visitorOnline?: unknown;
+            visitorLastSeenAt?: Timestamp | null;
+            visitorLastReadAt?: Timestamp | null;
           };
           return {
             id: d.id,
@@ -213,6 +235,9 @@ function TeamDashboard() {
               typeof data.lastMessagePreview === "string" ? data.lastMessagePreview : "",
             createdAt: data.createdAt ?? null,
             lastMessageAt: data.lastMessageAt ?? null,
+            visitorOnline: Boolean(data.visitorOnline),
+            visitorLastSeenAt: data.visitorLastSeenAt ?? null,
+            visitorLastReadAt: data.visitorLastReadAt ?? null,
           };
         });
 
@@ -300,6 +325,7 @@ function TeamDashboard() {
             attachments?: unknown;
             adminUid?: unknown;
             createdAt?: Timestamp | null;
+            editedAt?: Timestamp | null;
           };
           const attachments = parseAttachments(data.attachments);
           const base: SupportMessage = {
@@ -313,6 +339,9 @@ function TeamDashboard() {
           }
           if (typeof data.adminUid === "string") {
             base.adminUid = data.adminUid;
+          }
+          if (data.editedAt) {
+            base.editedAt = data.editedAt;
           }
           return base;
         });
@@ -465,6 +494,40 @@ function TeamDashboard() {
     }
   };
 
+  const handleSaveEdit = async (message: SupportMessage, nextBody: string) => {
+    if (!selectedId) return;
+    const trimmed = nextBody.trim();
+    if (trimmed === message.body.trim()) {
+      setEditingMessageId(null);
+      return;
+    }
+    setSavingEdit(true);
+    try {
+      const lastMessage = messages[messages.length - 1];
+      const payload: Parameters<typeof editChatMessage>[0] = {
+        conversationId: selectedId,
+        messageId: message.id,
+        rawBody: trimmed,
+        updatePreview: lastMessage?.id === message.id,
+      };
+      if (message.attachments) {
+        payload.attachments = message.attachments;
+      }
+      await editChatMessage(payload);
+      setEditingMessageId(null);
+      toast.success("Message updated.");
+    } catch (error) {
+      console.error(error);
+      const msg =
+        error instanceof Error && !error.message.startsWith("{")
+          ? error.message
+          : "Could not edit message. Please try again.";
+      toast.error(msg);
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
   const handleDelete = async (id: string) => {
     setDeleting(true);
     try {
@@ -472,6 +535,7 @@ function TeamDashboard() {
       if (selectedId === id) {
         setSelectedId(null);
         setPendingFiles([]);
+        setEditingMessageId(null);
       }
       setConfirmDeleteId(null);
       toast.success("Conversation deleted.");
@@ -565,6 +629,17 @@ function TeamDashboard() {
   }
 
   const canSendReply = !sending && (Boolean(reply.trim()) || pendingFiles.length > 0);
+  const isSelectedVisitorOnline = selectedConversation
+    ? isVisitorCurrentlyOnline(selectedConversation, nowMs)
+    : false;
+  const selectedVisitorReadMs = (() => {
+    if (!selectedConversation?.visitorLastReadAt) return 0;
+    try {
+      return selectedConversation.visitorLastReadAt.toMillis();
+    } catch {
+      return 0;
+    }
+  })();
 
   return (
     <div className="flex h-dvh flex-col bg-background text-foreground">
@@ -692,6 +767,7 @@ function TeamDashboard() {
                         setSelectedId(c.id);
                         setPendingFiles([]);
                         setConfirmDeleteId(null);
+                        setEditingMessageId(null);
                       }}
                       className={cn(
                         "flex w-full flex-col gap-1 px-4 py-3.5 text-left transition-colors hover:bg-muted/60",
@@ -753,9 +829,21 @@ function TeamDashboard() {
                     <ArrowLeft className="size-4" />
                   </button>
                   <div className="min-w-0">
-                    <h2 className="truncate font-sans text-base font-semibold">
-                      {selectedConversation.visitorName}
-                    </h2>
+                    <div className="flex items-center gap-2">
+                      <h2 className="truncate font-sans text-base font-semibold">
+                        {selectedConversation.visitorName}
+                      </h2>
+                      <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-muted-foreground">
+                        <span
+                          className={cn(
+                            "size-2 rounded-full",
+                            isSelectedVisitorOnline ? "bg-emerald-500" : "bg-muted-foreground/50",
+                          )}
+                          aria-hidden="true"
+                        />
+                        {isSelectedVisitorOnline ? "Online" : "Offline"}
+                      </span>
+                    </div>
                     {visitorEmail ? (
                       <a
                         href={`mailto:${visitorEmail}`}
@@ -806,6 +894,16 @@ function TeamDashboard() {
               <div className="flex-1 space-y-3 overflow-y-auto px-4 py-5 sm:px-6">
                 {messages.map((m) => {
                   const isOwn = m.sender === "admin";
+                  const isEditing = editingMessageId === m.id;
+                  let msgMs: number | null = null;
+                  if (isOwn && m.createdAt) {
+                    try {
+                      msgMs = m.createdAt.toMillis();
+                    } catch {
+                      msgMs = null;
+                    }
+                  }
+                  const isViewed = isOwn && msgMs !== null && selectedVisitorReadMs >= msgMs;
                   return (
                     <div
                       key={m.id}
@@ -823,12 +921,52 @@ function TeamDashboard() {
                         )}
                       >
                         <MessageAttachments attachments={m.attachments} isOwnMessage={isOwn} />
-                        {m.body && <p>{m.body}</p>}
+                        {isEditing ? (
+                          <InlineMessageEditor
+                            initialBody={m.body}
+                            hasAttachments={(m.attachments?.length ?? 0) > 0}
+                            saving={savingEdit}
+                            onSave={(nextBody) => handleSaveEdit(m, nextBody)}
+                            onCancel={() => setEditingMessageId(null)}
+                          />
+                        ) : (
+                          m.body && <p>{m.body}</p>
+                        )}
                       </div>
-                      <span className="px-1 text-[11px] text-muted-foreground">
-                        {isOwn ? "You" : selectedConversation.visitorName}
-                        {m.createdAt ? ` · ${formatExactTime(m.createdAt)}` : ""}
-                      </span>
+                      <div className="inline-flex flex-wrap items-center gap-1 px-1 text-[11px] text-muted-foreground">
+                        <span>
+                          {isOwn ? "You" : selectedConversation.visitorName}
+                          {m.createdAt ? ` · ${formatExactTime(m.createdAt)}` : ""}
+                          {m.editedAt ? " · edited" : ""}
+                        </span>
+                        {isOwn &&
+                          (isViewed ? (
+                            <span className="inline-flex items-center" title="Viewed">
+                              <CheckCheck
+                                className="size-3.5 text-emerald-500"
+                                aria-label="Viewed"
+                              />
+                            </span>
+                          ) : isSelectedVisitorOnline ? (
+                            <span className="inline-flex items-center" title="Online, not viewed">
+                              <CheckCheck
+                                className="size-3.5 text-muted-foreground"
+                                aria-label="Online, not viewed"
+                              />
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center" title="Offline">
+                              <Check
+                                className="size-3.5 text-muted-foreground"
+                                aria-label="Offline"
+                              />
+                            </span>
+                          ))}
+                        {!isEditing && <CopyMessageButton message={m} />}
+                        {isOwn && !isEditing && (
+                          <EditMessageButton onEdit={() => setEditingMessageId(m.id)} />
+                        )}
+                      </div>
                     </div>
                   );
                 })}
